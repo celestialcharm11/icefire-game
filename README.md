@@ -3,7 +3,7 @@
 基于 **原生 JavaScript + HTML5 Canvas** 从零开发的网页游戏，零框架、零构建工具，单文件即可运行。融合了 **切水果、抽卡系统、冰火人平台跳跃** 三大核心玩法，从需求拆解、关卡设计到前后端逻辑全部独立完成。
 
 ## 在线 Demo
-🔗 **[点击试玩](https://你的GitHub用户名.github.io/icefire-game/)**（部署 GitHub Pages 后替换）
+🔗 **[点击试玩](https://celestialcharm11.github.io/icefire-game/)**
 
 ## 技术栈
 - 原生 JavaScript (ES6+)
