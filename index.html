@@ -1,0 +1,1403 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>网页游戏——从"切一下试试"到"怎么还有冰火人"</title>
+<meta name="description" content="基于原生 JavaScript + HTML5 Canvas 从零开发的网页游戏，包含切水果、抽卡、冰火人平台跳跃三大核心玩法。">
+<link rel="icon" href="img/icon.jpg">
+<style>
+  html,body{margin:0;padding:0;background:#111;height:100%;display:flex;align-items:center;justify-content:center;font-family:"Microsoft YaHei","PingFang SC",sans-serif;overflow:hidden}
+  #wrap{position:relative;width:min(100vw,133.33vh);aspect-ratio:4/3;}
+  canvas{width:100%;height:100%;display:block;background:#000;touch-action:none;user-select:none;-webkit-user-select:none}
+  #vid{position:absolute;left:0;top:0;width:100%;height:100%;display:none;background:#000;object-fit:cover}
+  #loading{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#fff;font-size:24px;background:#000;z-index:5}
+</style>
+</head>
+<body>
+<div id="wrap">
+  <canvas id="game" width="800" height="600"></canvas>
+  <video id="vid" muted playsinline></video>
+  <div id="loading">资源加载中...</div>
+</div>
+<script>
+"use strict";
+/* ================= 基础 ================= */
+const WIDTH=800, HEIGHT=600, FPS=60;
+const canvas=document.getElementById('game');
+const ctx=canvas.getContext('2d');
+const vidEl=document.getElementById('vid');
+const now=()=>performance.now();
+const rand=(a,b)=>a+Math.random()*(b-a);
+const randi=(a,b)=>Math.floor(rand(a,b+1));
+const clamp=(v,a,b)=>Math.max(a,Math.min(b,v));
+const css=(c,a=1)=>`rgba(${c[0]},${c[1]},${c[2]},${a})`;
+
+/* ================= 高清渲染 =================
+   原版画面是 800x600 的位图。网页里如果直接把 800x600 的画布放大到全屏，
+   就会明显发虚。这里把画布的内部像素按“设备像素比 × 实际显示尺寸”设置，
+   再用 setTransform 把逻辑坐标统一映射回 800x600 —— 所有绘制（文字、图形、
+   图片）都会按屏幕真实分辨率栅格化，画面清晰锐利。 */
+let viewScaleX=1, viewScaleY=1;
+function resizeCanvas(){
+  const rect=canvas.getBoundingClientRect();
+  const dpr=Math.min(window.devicePixelRatio||1, 3);
+  const w=Math.max(1,Math.round((rect.width||WIDTH)*dpr));
+  const h=Math.max(1,Math.round((rect.height||HEIGHT)*dpr));
+  if(canvas.width!==w||canvas.height!==h){ canvas.width=w; canvas.height=h; }
+  viewScaleX=canvas.width/WIDTH;
+  viewScaleY=canvas.height/HEIGHT;
+  ctx.setTransform(viewScaleX,0,0,viewScaleY,0,0);
+  ctx.imageSmoothingEnabled=true;
+  ctx.imageSmoothingQuality="high";
+}
+window.addEventListener('resize',()=>{ if(game) resizeCanvas(); });
+window.addEventListener('orientationchange',()=>{ if(game) resizeCanvas(); });
+
+const WHITE=[255,255,255],BLACK=[0,0,0],RED=[220,40,40],GREEN=[30,180,30],BLUE=[40,120,255],
+ORANGE=[255,145,0],YELLOW=[255,230,30],PURPLE=[130,60,220],GOLD=[255,200,0],SILVER=[190,190,190],
+LAVA=[255,70,0],WATER=[60,110,240],GRAY_LIGHT=[100,100,100],GOLD_LIGHT=[255,220,100],PINK=[255,180,200],
+LIGHT_BLUE=[150,200,255],PEACH=[255,200,150],PEACH_DARK=[240,160,110],BROWN=[139,69,19],
+COCONUT_BROWN=[101,67,33],COCONUT_INNER=[245,222,179],BUTTON_GREEN=[50,200,50],BUTTON_PINK=[255,105,180],
+DEEP_ORANGE_RED=[200,60,30];
+
+/* ================= 游戏常量（与原代码一致） ================= */
+const MAX_LIFE=3, COMBO_TIME=800, SLICE_THRESHOLD=28, SCORE_TO_COIN=10,
+DRAW_SINGLE=5, DRAW_TEN=50, PITY_MAX=50, SPECIAL_SCORE=500, ICEFIRE_DELAY=350, MAX_JUICE=150;
+
+const TRAILS=[
+ {name:"默认刀光",color:SILVER,rank:1},{name:"黄铜刀光",color:GOLD,rank:2},
+ {name:"寒冰刀光",color:BLUE,rank:3},{name:"暗影刀光",color:PURPLE,rank:3},
+ {name:"火焰刀光",color:RED,rank:4},{name:"彩虹刀光",color:"rainbow",rank:4}];
+const BG_BUTTON_COLORS={0:BROWN,1:BLUE,2:BLUE,3:PURPLE,4:PURPLE,5:GOLD};
+const TRAIL_BUTTON_COLORS={0:BROWN,1:BLUE,2:BLUE,3:PURPLE,4:PURPLE,5:GOLD};
+const BG_NAMES=["默认背景","幻塔背景","异环背景","崩铁背景","鸣潮背景","原神背景"];
+
+const CARD_POOL=[
+ {name:"幻塔背景",color:BLUE,rank:1,type:"bg",bg_idx:1},
+ {name:"异环背景",color:BLUE,rank:1,type:"bg",bg_idx:2},
+ {name:"崩铁背景",color:PURPLE,rank:2,type:"bg",bg_idx:3},
+ {name:"鸣潮背景",color:PURPLE,rank:2,type:"bg",bg_idx:4},
+ {name:"原神背景",color:GOLD,rank:3,type:"bg",bg_idx:5},
+ {name:"黄铜刀光",color:BLUE,rank:1,type:"trail",trail_idx:1},
+ {name:"寒冰刀光",color:BLUE,rank:1,type:"trail",trail_idx:2},
+ {name:"暗影刀光",color:PURPLE,rank:2,type:"trail",trail_idx:3},
+ {name:"火焰刀光",color:PURPLE,rank:2,type:"trail",trail_idx:4},
+ {name:"彩虹刀光",color:GOLD,rank:3,type:"trail",trail_idx:5}];
+
+/* ================= 资源加载 ================= */
+const IMG={}, AUDBUF={};
+const imgList={icon:"img/icon.jpg",health:"img/health.jpg",warning:"img/warning.jpg",
+ bg0:"img/bg0.jpg",bg1:"img/bg1.jpg",bg2:"img/bg2.jpg",bg3:"img/bg3.jpg",bg4:"img/bg4.jpg",bg5:"img/bg5.jpg"};
+const audList={menu:"audio/menu.mp3",start:"audio/start.mp3",end:"audio/end.mp3",throw:"audio/throw.mp3",
+ slice:"audio/slice.mp3",bomb:"audio/bomb.mp3",draw_bgm:"audio/draw_bgm.mp3",icefire:"audio/icefire.mp3",
+ coconut_hit:"audio/coconut_hit.mp3",coconut_cut:"audio/coconut_cut.mp3",countdown:"audio/countdown.mp3",
+ single_gold:"audio/single_gold.mp3",single_purple:"audio/single_purple.mp3",single_blue:"audio/single_blue.mp3",
+ ten_gold:"audio/ten_gold.mp3",ten_nogold:"audio/ten_nogold.mp3"};
+const VID={single_gold:"video/single_gold.mp4",single_purple:"video/single_purple.mp4",single_blue:"video/single_blue.mp4",
+ ten_gold:"video/ten_gold.mp4",ten_nogold:"video/ten_nogold.mp4"};
+
+/* ================= 音频（Web Audio API） =================
+   不再依赖 <audio> 媒体元素：先用 fetch 取回字节，再 decodeAudioData 解码成
+   AudioBuffer，最后用 AudioBufferSourceNode 播放。这样完全避开了媒体元素在
+   本地/静态服务器上因缺少 HTTP Range 支持而出现的 ERR_ABORTED / 无法播放问题，
+   也避开了“同一元素重复 play 被浏览器拒绝”的限制。 */
+let actx=null, audioReady=false, audioUnlocked=false;
+let musicName=null, musicVol=0.5, musicSrc=null, musicGain=null,
+    musicStartT=0, musicOffset=0, musicPlaying=false, pendingMusic=null;
+
+/* 运行时可观测的音频诊断（用于排查“无声”问题） */
+window.__szAudio={unlocked:false,ready:false,decoded:0,fails:[],events:[],srcStarted:0,
+  get ctxState(){return actx?actx.state:"none";},
+  get musicPlaying(){return musicPlaying;}};
+function adbg(msg){
+  try{ window.__szAudio.events.push(msg); if(window.__szAudio.events.length>200) window.__szAudio.events.shift(); }catch(e){}
+}
+
+function ensureCtx(){
+  if(actx) return actx;
+  const AC=window.AudioContext||window.webkitAudioContext;
+  if(!AC) return null;
+  try{ actx=new AC(); }catch(e){ actx=null; }
+  return actx;
+}
+/* 单文件版会把音频以 base64 内嵌到 window.__AUDIO_DATA，
+   这里优先用内嵌数据：用 atob 直接还原字节，完全不发起网络请求，
+   因此无论用 http(s) 还是直接双击 HTML（file://）打开都能解码出声。 */
+function b64ToBuffer(b64){
+  const bin=atob(b64);
+  const n=bin.length;
+  const arr=new Uint8Array(n);
+  for(let i=0;i<n;i++) arr[i]=bin.charCodeAt(i);
+  return arr.buffer;
+}
+async function audioBytesFor(key){
+  const emb=window.__AUDIO_DATA;
+  if(emb&&emb[key]) return b64ToBuffer(emb[key]);
+  const resp=await fetch(audList[key],{cache:"force-cache"});
+  if(!resp.ok) throw new Error("HTTP "+resp.status);
+  return await resp.arrayBuffer();
+}
+async function decodeAllAudio(){
+  const c=ensureCtx();
+  if(!c){ console.warn('[音频] 当前浏览器不支持 Web Audio API'); return; }
+  await Promise.all(Object.keys(audList).map(async key=>{
+    try{
+      const buf=await audioBytesFor(key);
+      const decoded=await new Promise((resolve,reject)=>{
+        let p;
+        try{ p=c.decodeAudioData(buf,resolve,reject); }catch(e){ reject(e); return; }
+        if(p&&typeof p.then==="function") p.then(resolve,reject);
+      });
+      AUDBUF[key]=decoded;
+      window.__szAudio.decoded++;
+    }catch(e){
+      window.__szAudio.fails.push(url+": "+(e&&e.message));
+      console.warn("[音频] 解码失败："+url+" -> "+(e&&e.message));
+    }
+  }));
+  audioReady=true;
+  window.__szAudio.ready=true;
+  adbg("decode done: "+window.__szAudio.decoded+" ok / "+window.__szAudio.fails.length+" fail");
+  /* 部分浏览器（含 Edge/Chrome 关闭严格自动播放策略时）AudioContext 直接就是
+     running，这时无需用户手势即可发声，直接解除锁定，避免“有进度条却没声音”。 */
+  if(actx&&actx.state==="running"&&!audioUnlocked){
+    audioUnlocked=true; window.__szAudio.unlocked=true; adbg("auto-unlock(ctx running)");
+  }
+  if(pendingMusic){ const p=pendingMusic; pendingMusic=null; playMusic(p.name,p.vol); }
+}
+
+function unlockAudio(){
+  ensureCtx();
+  if(actx&&actx.state==="suspended") actx.resume().catch(()=>{});
+  if(!audioUnlocked){
+    audioUnlocked=true;
+    window.__szAudio.unlocked=true;
+    adbg("unlock: ctx="+(actx?actx.state:"none")+" pending="+(pendingMusic?pendingMusic.name:"-"));
+    if(pendingMusic){ const p=pendingMusic; pendingMusic=null; playMusic(p.name,p.vol); }
+    else if(musicName&&!musicPlaying) startCurrentMusic();
+  }
+}
+/* 兜底重试：只要背景音乐已经被请求（pendingMusic 存在）且音频已解锁，
+   就每 1.5 秒尝试补播一次，防止 resume() 的异步延迟让音乐错过播放窗口 */
+setInterval(()=>{
+  if(!audioReady||!actx||!audioAllowed()||musicPlaying||!pendingMusic) return;
+  const p=pendingMusic;
+  playMusic(p.name,p.vol);
+},1500);
+/* 浏览器自动播放策略：AudioContext 处于 running 时说明允许发声，
+   此时不必等待“用户手势”也可以直接播放。 */
+function audioAllowed(){
+  return audioUnlocked || !!(actx && actx.state==="running");
+}
+window.addEventListener('pointerdown',unlockAudio,{capture:true});
+window.addEventListener('mousedown',unlockAudio,{capture:true});
+window.addEventListener('click',unlockAudio,{capture:true});
+window.addEventListener('keydown',unlockAudio,{capture:true});
+window.addEventListener('touchstart',unlockAudio,{capture:true,passive:true});
+window.addEventListener('touchend',unlockAudio,{capture:true,passive:true});
+/* 切换到别的标签页再回来时，浏览器可能把上下文挂起，回来时补一次 resume */
+document.addEventListener('visibilitychange',()=>{
+  if(document.visibilityState==="visible"&&actx){
+    if(actx.state==="suspended") actx.resume().catch(()=>{});
+    if(audioAllowed()&&musicName&&!musicPlaying) startCurrentMusic();
+  }
+});
+
+/* ---- 双通道播放 ----
+   1) Web Audio（首选，延迟低、可叠加、可重复播放）
+   2) HTMLMediaElement 兜底：当 fetch 被浏览器拦截（例如直接双击 folder 版
+      index.html、file:// 下 fetch 相对路径必定失败）或解码失败时，
+      直接用 <audio> 播放相对路径/内嵌 data URI —— 媒体元素不受 fetch 的
+      跨域限制，file:// 下也能正常出声。 */
+const ELEM_SFX={};
+let elemMusic=null;
+/* 媒体元素兜底时优先用内嵌的 base64 数据，单文件版同样能出声 */
+function audioSrcFor(name){
+  const emb=window.__AUDIO_DATA;
+  if(emb&&emb[name]) return "data:audio/mpeg;base64,"+emb[name];
+  return audList[name];
+}
+function elemSfx(name,vol){
+  try{
+    const src=audioSrcFor(name); if(!src) return;
+    let el=ELEM_SFX[name];
+    if(!el){ el=new Audio(); el.preload="auto"; el.loop=false; ELEM_SFX[name]=el; }
+    if(el.getAttribute("src")!==src) el.setAttribute("src",src);
+    try{ el.currentTime=0; }catch(e){}
+    el.volume=clamp(vol,0,1);
+    const p=el.play(); if(p&&p.catch) p.catch(()=>{});
+  }catch(e){}
+}
+function startElemMusic(){
+  const src=audioSrcFor(musicName); if(!src) return;
+  try{
+    if(!elemMusic){ elemMusic=new Audio(); elemMusic.loop=true; elemMusic.preload="auto"; }
+    if(elemMusic.getAttribute("src")!==src) elemMusic.setAttribute("src",src);
+    elemMusic.loop=true;
+    elemMusic.volume=clamp(musicVol,0,1);
+    const p=elemMusic.play(); if(p&&p.catch) p.catch(()=>{});
+    musicPlaying=true;
+    window.__szAudio.srcStarted++;
+    adbg("element music start "+musicName);
+  }catch(e){ adbg("element music FAIL "+(e&&e.message)); }
+}
+function startMusicSource(){
+  if(!actx||!musicName||!AUDBUF[musicName]) return;
+  try{
+    if(musicSrc){ try{musicSrc.stop();}catch(e){} musicSrc.disconnect(); }
+    if(musicGain){ try{musicGain.disconnect();}catch(e){} }
+    musicGain=actx.createGain(); musicGain.gain.value=musicVol;
+    musicGain.connect(actx.destination);
+    musicSrc=actx.createBufferSource();
+    musicSrc.buffer=AUDBUF[musicName];
+    musicSrc.loop=true;
+    musicSrc.connect(musicGain);
+    const dur=musicSrc.buffer.duration||1;
+    musicSrc.start(0,musicOffset%dur);
+    musicStartT=actx.currentTime;
+    musicPlaying=true;
+    window.__szAudio.srcStarted++;
+    adbg("music start "+musicName+" ctx="+actx.state);
+  }catch(e){ adbg("music FAIL "+e.message); console.warn("[音频] 背景音乐播放失败: "+e.message); }
+}
+/* 有 AudioBuffer 就用 Web Audio，没有就用媒体元素 —— 保证一定有声音 */
+function startCurrentMusic(){
+  if(!musicName) return;
+  if(actx&&AUDBUF[musicName]) startMusicSource();
+  else startElemMusic();
+}
+function playMusic(name,vol=0.5){
+  stopMusic();
+  musicName=name; musicVol=vol; musicOffset=0;
+  if(!audioReady){ pendingMusic={name,vol}; return; }
+  if(!audioAllowed()){
+    pendingMusic={name,vol};
+    /* 上下文被自动播放策略挂起时，先尝试 resume；成功后立刻补播 */
+    if(actx&&actx.state==="suspended"){
+      actx.resume().then(()=>{ if(!musicPlaying&&musicName===name) startCurrentMusic(); }).catch(()=>{});
+    }
+    return;
+  }
+  pendingMusic=null;
+  startCurrentMusic();
+}
+function pauseMusic(){
+  if(elemMusic){ try{ elemMusic.pause(); }catch(e){} }
+  if(musicSrc&&actx){
+    const dur=(musicSrc.buffer&&musicSrc.buffer.duration)||1;
+    musicOffset=(musicOffset+(actx.currentTime-musicStartT))%dur;
+    try{ musicSrc.stop(); }catch(e){}
+    try{ musicSrc.disconnect(); }catch(e){}
+  }
+  musicSrc=null;
+  musicPlaying=false;
+}
+function resumeMusic(){
+  if(musicPlaying||!musicName||!audioAllowed()) return;
+  startCurrentMusic();
+}
+function stopMusic(){
+  pauseMusic();
+  musicOffset=0; musicName=null; musicPlaying=false; pendingMusic=null;
+  if(elemMusic){ try{ elemMusic.pause(); }catch(e){} }
+  if(musicGain){ try{musicGain.disconnect();}catch(e){} musicGain=null; }
+}
+function sfx(name,vol=0.6){
+  if(!audioAllowed()) return;
+  const buf=AUDBUF[name];
+  if(buf&&actx){
+    try{
+      if(actx.state==="suspended") actx.resume().catch(()=>{});
+      const gain=actx.createGain(); gain.gain.value=vol; gain.connect(actx.destination);
+      const src=actx.createBufferSource(); src.buffer=buf; src.loop=false; src.connect(gain);
+      src.onended=()=>{ try{gain.disconnect();}catch(e){} };
+      src.start(0);
+      return;
+    }catch(e){}
+  }
+  elemSfx(name,vol);
+}
+const Music={
+  play:(n,v=0.5)=>playMusic(n,v),
+  pause:()=>pauseMusic(),
+  resume:()=>resumeMusic(),
+  stop:()=>stopMusic()
+};
+
+/* 抽卡视频预加载为 Blob URL：不依赖服务器是否支持 HTTP Range，
+   也不会因为媒体元素重新加载而失败 */
+const VIDURL={};
+async function preloadVideos(){
+  await Promise.all(Object.keys(VID).map(async key=>{
+    const url=VID[key];
+    /* 单文件版里视频本身就是 data: URI，媒体元素可直接播放，无需也不该再 fetch */
+    if(/^data:/i.test(url)){ VIDURL[key]=url; return; }
+    try{
+      const r=await fetch(url,{cache:"force-cache"});
+      if(!r.ok) throw new Error("HTTP "+r.status);
+      const blob=await r.blob();
+      VIDURL[key]=URL.createObjectURL(blob);
+    }catch(e){
+      console.warn("[视频] 预加载失败："+url+" -> "+(e&&e.message));
+      VIDURL[key]=url;
+    }
+  }));
+}
+
+function loadAll(){
+  const jobs=[];
+  for(const k in imgList){
+    jobs.push(new Promise(res=>{
+      const im=new Image();
+      im.onload=()=>{IMG[k]=im;res();};
+      im.onerror=()=>{IMG[k]=null;res();};
+      im.src=imgList[k];
+    }));
+  }
+  // 音频与视频改为后台异步加载：不阻塞进入游戏界面。
+  // 解码完成前触发的背景音乐会进入待播放队列，就绪后自动补播。
+  decodeAllAudio();
+  preloadVideos();
+  return Promise.all(jobs);
+}
+
+/* ================= 绘图辅助 ================= */
+function setFont(size){ctx.font=size+'px "SimHei","Microsoft YaHei","PingFang SC",sans-serif';}
+function textBorder(txt,size,color,x,y,align="left"){
+  setFont(size);ctx.textAlign=align;ctx.textBaseline="top";
+  ctx.lineWidth=3;ctx.strokeStyle=css(BLACK);ctx.strokeText(txt,x,y);
+  ctx.fillStyle=css(color);ctx.fillText(txt,x,y);
+}
+function drawTextCenter(txt,size,color,y,border=BLACK){
+  setFont(size);ctx.textAlign="center";ctx.textBaseline="top";
+  ctx.lineWidth=3;ctx.strokeStyle=css(border);ctx.strokeText(txt,WIDTH/2,y);
+  ctx.fillStyle=css(color);ctx.fillText(txt,WIDTH/2,y);
+}
+function circle(x,y,r,color,a=1){ctx.globalAlpha=a;ctx.fillStyle=css(color);ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;}
+function line(x1,y1,x2,y2,color,w,a=1){ctx.globalAlpha=a;ctx.strokeStyle=css(color);ctx.lineWidth=w;ctx.beginPath();ctx.moveTo(x1,y1);ctx.lineTo(x2,y2);ctx.stroke();ctx.globalAlpha=1;}
+function poly(pts,color,a=1,outline=null,ow=1){
+  ctx.globalAlpha=a;ctx.beginPath();ctx.moveTo(pts[0][0],pts[0][1]);
+  for(let i=1;i<pts.length;i++)ctx.lineTo(pts[i][0],pts[i][1]);
+  ctx.closePath();ctx.fillStyle=css(color);ctx.fill();
+  if(outline){ctx.strokeStyle=css(outline);ctx.lineWidth=ow;ctx.stroke();}
+  ctx.globalAlpha=1;
+}
+function rrect(x,y,w,h,r,color,a=1,outline=null,ow=1){
+  ctx.globalAlpha=a;ctx.beginPath();
+  if(ctx.roundRect)ctx.roundRect(x,y,w,h,r);else ctx.rect(x,y,w,h);
+  ctx.fillStyle=css(color);ctx.fill();
+  if(outline){ctx.strokeStyle=css(outline);ctx.lineWidth=ow;ctx.stroke();}
+  ctx.globalAlpha=1;
+}
+function ellipse(x,y,w,h,color,a=1){ctx.globalAlpha=a;ctx.fillStyle=css(color);ctx.beginPath();ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,0,Math.PI*2);ctx.fill();ctx.globalAlpha=1;}
+function arc(x,y,w,h,start,end,color,lw){
+  ctx.strokeStyle=css(color);ctx.lineWidth=lw;ctx.beginPath();
+  ctx.ellipse(x+w/2,y+h/2,w/2,h/2,0,start,end);ctx.stroke();
+}
+
+/* ================= 存档 ================= */
+const SAVE_KEY="shenzuo_save_v1";
+function saveData(s,c,p,ub,cb,ut,ct,high){
+  try{localStorage.setItem(SAVE_KEY,JSON.stringify({s,c,p,ub,cb,ut,ct,high}));}catch(e){}
+}
+function loadData(){
+  const def=[0,0,0,[true,false,false,false,false,false],0,[true,false,false,false,false,false],0,0];
+  try{
+    const raw=localStorage.getItem(SAVE_KEY); if(!raw)return def;
+    const d=JSON.parse(raw);
+    while(d.ub.length<6)d.ub.push(true); while(d.ut.length<6)d.ut.push(true);
+    return [d.s,d.c,d.p,d.ub,d.cb,d.ut,d.ct,d.high||0];
+  }catch(e){return def;}
+}
+function resetData(){saveData(0,0,0,[true,false,false,false,false,false],0,[true,false,false,false,false,false],0,0);}
+
+/* ================= 按钮 ================= */
+class Button{
+  constructor(x,y,w,h,text,color,hover,textColor=WHITE,enabled=true){
+    this.x=x;this.y=y;this.w=w;this.h=h;this.text=text;this.color=color;this.hover=hover;
+    this.textColor=textColor;this.isHover=false;this.enabled=enabled;this.selected=false;
+  }
+  contains(mx,my){return mx>=this.x&&mx<=this.x+this.w&&my>=this.y&&my<=this.y+this.h;}
+  draw(){
+    let color,border,tc;
+    if(!this.enabled){color=[80,80,80];border=[60,60,60];tc=[150,150,150];}
+    else{color=this.isHover?this.hover:this.color;border=this.selected?RED:WHITE;tc=this.textColor;}
+    rrect(this.x,this.y,this.w,this.h,8,color);
+    rrect(this.x,this.y,this.w,this.h,8,[0,0,0],0,border,2);
+    setFont(18);ctx.textAlign="center";ctx.textBaseline="middle";
+    ctx.fillStyle=css(tc);ctx.fillText(this.text,this.x+this.w/2,this.y+this.h/2);
+  }
+}
+
+/* ================= 特效 ================= */
+class BombFragment{
+  constructor(x,y){this.x=x;this.y=y;this.vx=rand(-10,10);this.vy=rand(-15,-5);this.life=40;
+    this.size=randi(4,10);this.angle=rand(0,Math.PI*2);this.spin=rand(-8,8);
+    this.color=[[40,40,40],[30,30,30],[20,20,20],[50,50,50]][randi(0,3)];}
+  update(){this.x+=this.vx;this.y+=this.vy;this.vy+=0.5;this.angle+=this.spin;this.life--;}
+  draw(){if(this.life<=0)return;const a=(this.life/40);const pts=[];
+    for(let i=0;i<4;i++){const r=this.angle+i*Math.PI/2;pts.push([this.x+this.size*Math.cos(r),this.y+this.size*Math.sin(r)]);}
+    poly(pts,this.color,a);}
+}
+class FireEffect{
+  constructor(x,y){this.x=x;this.y=y;this.life=20;this.size=randi(8,20);
+    this.color=[[255,80,40],[255,120,40],[255,60,20],[255,150,50],[255,200,80]][randi(0,4)];}
+  update(){this.life--;this.size=Math.floor(this.size*0.9);}
+  draw(){if(this.life<=0||this.size<=0)return;const a=(this.life/20);
+    circle(this.x,this.y,this.size,this.color,a);
+    for(let i=0;i<2;i++)circle(this.x,this.y,Math.max(1,this.size-i*3),[255,Math.min(200,this.color[1]+50),Math.min(100,this.color[2]+30)],a/2);}
+}
+class ScreenFlash{
+  constructor(){this.active=false;this.startTime=0;this.duration=150;}
+  start(){this.active=true;this.startTime=now();}
+  update(){if(this.active&&now()-this.startTime>this.duration)this.active=false;}
+  draw(){if(!this.active)return;const e=now()-this.startTime;
+    const col=e<50?[255,255,255]:[255,50,50], a=e<50?0.7:0.47;
+    ctx.globalAlpha=a;ctx.fillStyle=css(col);ctx.fillRect(0,0,WIDTH,HEIGHT);ctx.globalAlpha=1;}
+}
+class JuiceParticle{
+  constructor(x,y,c){this.x=x;this.y=y;this.c=c;this.vx=rand(-5,5);this.vy=rand(-7,-1);this.life=28;this.size=randi(3,8);}
+  update(){this.x+=this.vx;this.y+=this.vy;this.vy+=0.25;this.life--;}
+  draw(){const a=Math.max(0,this.life/28);circle(this.x,this.y,this.size/2,this.c,a);}
+}
+class CoconutParticle{
+  constructor(x,y){this.x=x;this.y=y;this.vx=rand(-4,4);this.vy=rand(-6,-2);this.life=25;this.size=randi(3,7);}
+  update(){this.x+=this.vx;this.y+=this.vy;this.vy+=0.3;this.life--;}
+  draw(){if(this.life>0)circle(this.x,this.y,this.size,COCONUT_INNER,this.life/25);}
+}
+class CoconutHalf{
+  constructor(x,y,vx,vy,isLeft){this.x=x;this.y=y;this.vx=vx;this.vy=vy;this.isLeft=isLeft;this.life=50;
+    this.angle=rand(-10,10);this.spin=rand(-6,6);}
+  update(){this.x+=this.vx;this.y+=this.vy;this.vy+=0.45;this.angle+=this.spin;this.life--;}
+  draw(){
+    if(this.life<=0)return;const a=this.life/50,hr=90;
+    const mk=r=>{const pts=[];const lo=this.isLeft?-90:90,hi=this.isLeft?90:270;
+      for(let ang=lo;ang<=hi;ang+=8){const rad=(ang+this.angle)*Math.PI/180;
+        pts.push([this.x+r*Math.cos(rad),this.y+r*Math.sin(rad)]);}return pts;};
+    const p=mk(hr);if(p.length>2){poly(p,COCONUT_BROWN,a,[80,50,25],4);poly(mk(hr-20),COCONUT_INNER,a);poly(mk(hr-35),[255,240,200],a);}
+  }
+}
+class FruitHalf{
+  constructor(x,y,vx,vy,color,shape){this.x=x;this.y=y;this.vx=vx;this.vy=vy;this.color=color;this.shape=shape;this.life=30;
+    this.angle=rand(-10,10);this.spin=rand(-5,5);}
+  update(){this.x+=this.vx;this.y+=this.vy;this.vy+=0.4;this.angle+=this.spin;this.life--;}
+  draw(){
+    if(this.life<=0)return;const a=this.life/30;
+    const darker=this.color.map(c=>Math.max(0,c-30));
+    if(this.shape==="left"||this.shape==="right"){
+      const lo=this.shape==="left"?-90:90,hi=this.shape==="left"?90:270,pts=[];
+      for(let ang=lo;ang<=hi;ang+=15){const rad=(ang+this.angle)*Math.PI/180;
+        pts.push([this.x+18*Math.cos(rad),this.y+18*Math.sin(rad)]);}
+      if(pts.length>2)poly(pts,this.color,a,darker,2);
+    }else if(this.shape==="banana_left"){
+      poly([[this.x-8,this.y-12],[this.x,this.y-18],[this.x+5,this.y-8],[this.x-3,this.y+2]],this.color,a);
+    }else if(this.shape==="banana_right"){
+      poly([[this.x+8,this.y-12],[this.x,this.y-18],[this.x-5,this.y-8],[this.x+3,this.y+2]],this.color,a);
+    }
+  }
+}
+
+/* ================= 水果 ================= */
+class Fruit{
+  constructor(){
+    const kinds=["apple","orange","peach","watermelon","bomb"];
+    this.type=kinds[randi(0,4)];this.is_bomb=this.type==="bomb";this.radius=34;
+    this.x=randi(70,WIDTH-70);this.y=HEIGHT+30;this.vx=rand(-4.5,4.5);this.vy=rand(-23,-17);
+    this.gravity=0.6;this.angle=0;this.spin=rand(-3,3);this.cut=false;this.out=false;
+    // 预生成装饰点（避免闪烁）
+    this.dots=[];const r=this.radius;
+    for(let i=0;i<20;i++){const dx=randi(-r+5,r-5),dy=randi(-r+5,r-5);if(dx*dx+dy*dy<(r-5)*(r-5))this.dots.push([dx,dy]);}
+    this.seeds=[];for(let i=0;i<6;i++){const rad=rand(0,Math.PI*2),d=randi(5,r-10);this.seeds.push([Math.cos(rad)*d,Math.sin(rad)*d]);}
+  }
+  update(){
+    this.vy+=this.gravity;this.x+=this.vx;this.y+=this.vy;this.angle+=this.spin;
+    if(this.x<30||this.x>WIDTH-30)this.vx*=-0.9;
+    if(this.y>HEIGHT+60)this.out=true;
+  }
+  getColor(){
+    if(this.type==="apple")return[215,45,40];if(this.type==="orange")return[255,125,25];
+    if(this.type==="peach")return PEACH;if(this.type==="watermelon")return[235,50,55];return[100,100,100];
+  }
+  createHalves(cx,cy){
+    const halves=[],color=this.getColor(),ang=Math.atan2(cy-this.y,cx-this.x);
+    const vx1=this.vx+Math.cos(ang+Math.PI/2)*3+rand(-1,1),vy1=this.vy+Math.sin(ang+Math.PI/2)*3+rand(-2,0);
+    const vx2=this.vx+Math.cos(ang-Math.PI/2)*3+rand(-1,1),vy2=this.vy+Math.sin(ang-Math.PI/2)*3+rand(-2,0);
+    halves.push(new FruitHalf(this.x-8,this.y,vx1,vy1,color,"left"));
+    halves.push(new FruitHalf(this.x+8,this.y,vx2,vy2,color,"right"));
+    return halves;
+  }
+  draw(){
+    const cx=Math.round(this.x),cy=Math.round(this.y),r=this.radius;
+    if(this.type==="apple"){
+      circle(cx,cy,r,[215,45,40]);circle(cx-5,cy-5,r-10,[235,85,70]);circle(cx-8,cy-8,8,[255,255,255],0.24);
+      line(cx,cy-r+3,cx,cy-r-8,[90,50,30],3);line(cx,cy-r-8,cx+3,cy-r-12,[60,35,20],2);
+      poly([[cx+2,cy-r-10],[cx+12,cy-r-18],[cx+8,cy-r-8]],[50,120,40]);
+    }else if(this.type==="orange"){
+      circle(cx,cy,r,[255,125,25]);circle(cx-3,cy-3,r-8,[255,160,70]);
+      for(const d of this.dots)circle(cx+d[0],cy+d[1],1,[200,100,20]);
+      circle(cx-8,cy-8,6,[255,255,200],0.31);circle(cx,cy-r+4,3,[60,80,40]);
+    }else if(this.type==="peach"){
+      circle(cx,cy,r,PEACH);circle(cx-2,cy-2,r-5,PEACH_DARK);
+      line(cx,cy-8,cx,cy+12,[200,130,90],4);
+      arc(cx-8,cy-5,16,20,0.2,1.0,[200,130,90],3);arc(cx-8,cy-5,16,20,2.1,2.9,[200,130,90],3);
+      ellipse(cx-4,cy+12,8,6,[220,170,120]);
+      poly([[cx-2,cy-r+2],[cx-12,cy-r-6],[cx,cy-r-4]],[70,140,60]);
+      line(cx-2,cy-r+2,cx-8,cy-r-4,[50,100,40],2);
+      circle(cx-5,cy-5,Math.floor(r/3),[255,230,200],0.24);
+      for(let i=0;i<3;i++)circle(cx-8+i*8,cy+2+i*2,8,[255,160,130],0.2);
+    }else if(this.type==="watermelon"){
+      circle(cx,cy,r,[65,140,55]);
+      for(let i=0;i<4;i++){const a0=this.angle+i*45;
+        for(let j=-r+5;j<r;j+=4){const rad=(a0+j*2)*Math.PI/180;
+          circle(cx+Math.cos(rad)*(r-3),cy+Math.sin(rad)*(r-3),2,[45,100,35]);}}
+      circle(cx-2,cy-1,r-8,[235,50,55]);
+      for(const s of this.seeds)ellipse(cx+s[0]-2,cy+s[1]-2,3,5,[40,40,40]);
+      circle(cx-8,cy-8,6,[255,255,255],0.2);
+    }else if(this.type==="bomb"){
+      circle(cx,cy,r,[60,60,60]);circle(cx-7,cy-7,Math.floor(r/3),[100,100,100]);
+      circle(cx,cy,9,LAVA);line(cx,cy-r+6,cx+10,cy-r-10,[40,40,40],3);
+      const flame=Math.max(0,255-Math.abs(Math.floor(now())%20-10)*25);
+      circle(cx+10,cy-r-10,5,[255,flame,0]);
+    }
+  }
+}
+
+/* ================= 椰子（特殊关卡） ================= */
+class Coconut{
+  constructor(x,y){this.x=x;this.y=y;this.radius=180;this.hit_count=0;this.shake_offset=0;this.shake_timer=0;
+    this.is_cut=false;this.cut_timer=0;this.halves=[];}
+  hit(){if(!this.is_cut){this.hit_count++;this.shake_timer=8;return true;}return false;}
+  update(){
+    if(this.shake_timer>0){this.shake_timer--;this.shake_offset=randi(-5,5);}else this.shake_offset=0;
+    if(this.is_cut){for(const h of this.halves.slice()){h.update();if(h.life<=0)this.halves.splice(this.halves.indexOf(h),1);}this.cut_timer++;}
+  }
+  cutCoconut(){
+    if(this.is_cut)return;this.is_cut=true;
+    this.halves.push(new CoconutHalf(this.x-40,this.y,rand(-8,-4),rand(-12,-6),true));
+    this.halves.push(new CoconutHalf(this.x+40,this.y,rand(4,8),rand(-12,-6),false));
+  }
+  createCutEffect(){
+    const parts=[];for(let i=0;i<100;i++)parts.push(new CoconutParticle(this.x,this.y));
+    for(let i=0;i<80;i++)parts.push(new JuiceParticle(this.x,this.y,[255,230,180]));return parts;
+  }
+  draw(){
+    if(this.is_cut){for(const h of this.halves)h.draw();return;}
+    const cx=this.x+this.shake_offset,cy=this.y;
+    circle(cx,cy,this.radius,COCONUT_BROWN);circle(cx,cy,this.radius-12,[80,50,25]);
+    for(const off of[-32,0,32])circle(cx+off,cy-48,12,[60,40,20]);
+    circle(cx-40,cy-32,32,[150,120,80]);
+    if(this.hit_count>0){let ca=0;
+      for(let i=0;i<Math.min(this.hit_count,100);i++){const rad=ca*Math.PI/180;
+        line(cx,cy,cx+120*Math.cos(rad),cy+120*Math.sin(rad),[50,30,15],5);ca+=360/100;}}
+  }
+}
+
+/* ================= 刀光 ================= */
+class TrailPoint{constructor(x,y){this.x=x;this.y=y;this.life=20;}update(){this.life--;}isAlive(){return this.life>0;}}
+class BladeTrail{
+  constructor(){this.points=[];this.maxLen=25;}
+  add(x,y){this.points.push(new TrailPoint(x,y));if(this.points.length>this.maxLen)this.points.shift();}
+  update(down){if(!down)this.points=[];else for(const p of this.points.slice()){p.update();if(!p.isAlive())this.points.splice(this.points.indexOf(p),1);}}
+  clear(){this.points=[];}
+  draw(trailIdx){
+    const pts=this.points;if(pts.length<2)return;const trail=TRAILS[trailIdx];const total=pts.length;
+    const rainbow=[[255,0,0],[255,127,0],[255,255,0],[0,255,0],[0,0,255],[75,0,130],[148,0,211]];
+    for(let i=0;i<pts.length-1;i++){
+      const p1=pts[i],p2=pts[i+1],tPos=i/Math.max(1,total-1),tLife=(p1.life+p2.life)/40;
+      const alpha=clamp(Math.floor(255*Math.pow(tPos,1.2)*tLife)+20,10,255)/255;
+      const w=3+18*tPos,ang=Math.atan2(p2.y-p1.y,p2.x-p1.x),perp=ang+Math.PI/2;
+      const dx=Math.cos(perp)*w/2,dy=Math.sin(perp)*w/2;
+      const c=trail.color==="rainbow"?rainbow[i%7]:trail.color;
+      poly([[p1.x+dx,p1.y+dy],[p1.x-dx,p1.y-dy],[p2.x-dx,p2.y-dy],[p2.x+dx,p2.y+dy]],c,alpha);
+    }
+  }
+}
+
+/* ================= 连击飘字 ================= */
+class FloatingComboText{
+  constructor(x,y,text){this.x=x;this.y=y;this.text=text;this.life=60;this.vy=-1.5;this.alpha=1;}
+  update(){this.y+=this.vy;this.life--;this.alpha=this.life/60;}
+  draw(){if(this.life<=0)return;
+    setFont(48);ctx.textAlign="center";ctx.textBaseline="middle";ctx.globalAlpha=this.alpha;
+    ctx.lineWidth=4;ctx.strokeStyle=css(BLACK);ctx.strokeText(this.text,this.x,this.y);
+    ctx.fillStyle=css(DEEP_ORANGE_RED);ctx.fillText(this.text,this.x,this.y);ctx.globalAlpha=1;}
+}
+
+/* ================= 冰火人 ================= */
+const LEVELS=[
+  [[{x:0,y:560,w:800,h:40},{x:150,y:480,w:150,h:20},{x:400,y:400,w:150,h:20},{x:675,y:320,w:75,h:20},{x:650,y:470,w:50,h:20}],{x:300,y:540,w:100,h:20},{x:500,y:540,w:100,h:20}],
+  [[{x:0,y:560,w:800,h:40},{x:80,y:470,w:120,h:20},{x:280,y:420,w:120,h:20},{x:480,y:350,w:120,h:20},{x:150,y:280,w:100,h:20},{x:380,y:220,w:140,h:20},{x:620,y:280,w:120,h:20},{x:580,y:470,w:100,h:20},{x:700,y:380,w:100,h:20}],{x:300,y:540,w:80,h:20},{x:520,y:540,w:80,h:20}],
+  [[{x:0,y:560,w:800,h:40},{x:50,y:460,w:100,h:20},{x:220,y:400,w:100,h:20},{x:400,y:340,w:100,h:20},{x:580,y:280,w:100,h:20},{x:300,y:200,w:120,h:20},{x:100,y:200,w:80,h:20},{x:650,y:180,w:80,h:20},{x:660,y:460,w:80,h:20},{x:520,y:400,w:80,h:20}],{x:400,y:540,w:70,h:20},{x:550,y:540,w:70,h:20}]
+];
+const MAX_LEVEL=LEVELS.length;
+const keys={};
+window.addEventListener('keydown',e=>{keys[e.code]=true;});
+window.addEventListener('keyup',e=>{keys[e.code]=false;});
+function rectsCollide(a,b){return a.x<b.x+b.w&&a.x+a.w>b.x&&a.y<b.y+b.h&&a.y+a.h>b.y;}
+
+class CuteParticle{
+  constructor(x,y,c,type="star"){this.x=x;this.y=y;this.c=c;this.type=type;this.life=20;this.vx=rand(-2,2);this.vy=rand(-3,-1);}
+  update(){this.x+=this.vx;this.y+=this.vy;this.life--;}
+  draw(){const a=0.78*(this.life/20);
+    if(this.type==="star"){poly([[this.x,this.y-3],[this.x+2,this.y-1],[this.x+3,this.y],[this.x+2,this.y+1],[this.x,this.y+3],[this.x-2,this.y+1],[this.x-3,this.y],[this.x-2,this.y-1]],this.c,a);}
+    else{poly([[this.x,this.y-2],[this.x+2,this.y-4],[this.x+4,this.y-2],[this.x+2,this.y],[this.x,this.y-2]],this.c,a);}}
+}
+class CutePlayer{
+  constructor(x,y,kL,kR,kJ,name,element){
+    this.rect={x,y,w:38,h:38};this.kL=kL;this.kR=kR;this.kJ=kJ;this.name=name;this.element=element;
+    this.vx=0;this.vy=0;this.speed=5.5;this.jumpPower=-11;this.g=0.5;this.onGround=false;
+    this.bounceOffset=0;this.blinkTimer=0;this.happyTimer=0;this.mouth="o";this.eyeClosed=false;this.particles=[];
+  }
+  move(plats){
+    this.vx=0;
+    if(keys[this.kL])this.vx=-this.speed;
+    else if(keys[this.kR])this.vx=this.speed;
+    else this.bounceOffset=0;
+    if(this.vx!==0&&this.onGround)this.bounceOffset=Math.abs(Math.sin(now()*0.015))*3;
+    if(keys[this.kJ]&&this.onGround){this.vy=this.jumpPower;this.onGround=false;
+      for(let i=0;i<5;i++)this.particles.push(new CuteParticle(this.rect.x+19,this.rect.y+38,GOLD,"star"));}
+    this.vy+=this.g;this.vy=Math.min(this.vy,12);
+    this.rect.x+=this.vx;
+    for(const p of plats){if(rectsCollide(this.rect,p)){
+      if(this.vx>0)this.rect.x=p.x-this.rect.w;else if(this.vx<0)this.rect.x=p.x+p.w;}}
+    this.rect.y+=this.vy;this.onGround=false;
+    for(const p of plats){if(rectsCollide(this.rect,p)){
+      if(this.vy>0){this.rect.y=p.y-this.rect.h;this.onGround=true;this.vy=0;}
+      else if(this.vy<0){this.rect.y=p.y+p.h;this.vy=0;}}}
+    this.rect.x=clamp(this.rect.x,0,WIDTH-this.rect.w);
+    this.blinkTimer++;
+    if(this.blinkTimer>50){this.blinkTimer=0;this.eyeClosed=true;}
+    else if(this.blinkTimer>3)this.eyeClosed=false;
+    if(this.happyTimer>0){this.happyTimer--;this.mouth="happy";}else this.mouth="o";
+    for(const p of this.particles.slice()){p.update();if(p.life<=0)this.particles.splice(this.particles.indexOf(p),1);}
+  }
+  beHappy(){this.happyTimer=25;for(let i=0;i<6;i++)this.particles.push(new CuteParticle(this.rect.x+19,this.rect.y+19,PINK,"heart"));}
+  draw(){
+    const r=this.rect,cx=r.x+r.w/2;
+    ellipse(r.x+5,r.y+r.h-5,r.w-10,r.h-20,[0,0,0],0.2);
+    const body={x:r.x+1,y:r.y+1+this.bounceOffset,w:r.w-2,h:r.h-2};
+    const bcol=this.element==="fire"?[255,100,80]:[100,180,255];
+    const lcol=this.element==="fire"?[255,150,120]:[150,220,255];
+    rrect(body.x,body.y,body.w,body.h,15,bcol);
+    rrect(body.x+3,body.y+3,body.w-6,body.h-6,10,lcol);
+    const headTop=body.y;
+    if(this.element==="fire"){
+      const flames=[[255,100,50],[255,150,50],[255,200,80]];
+      flames.forEach((col,i)=>{const fy=headTop-5-i*3;
+        poly([[cx-5+i*2,fy+3],[cx,fy-4],[cx+5-i*2,fy+3]],col);});
+    }else{
+      circle(cx-6,headTop-2,3,LIGHT_BLUE);circle(cx+6,headTop-2,3,LIGHT_BLUE);circle(cx,headTop-6,3,LIGHT_BLUE);
+    }
+    const faceY=body.y+12;
+    circle(cx-10,faceY+4,4,[255,150,150]);circle(cx+10,faceY+4,4,[255,150,150]);
+    if(this.eyeClosed){line(cx-8,faceY,cx-4,faceY,BLACK,2);line(cx+4,faceY,cx+8,faceY,BLACK,2);}
+    else{circle(cx-7,faceY,4,BLACK);circle(cx+7,faceY,4,BLACK);circle(cx-8,faceY-1,1,WHITE);circle(cx+6,faceY-1,1,WHITE);}
+    const mouthY=faceY+4;
+    if(this.mouth==="happy"){arc(cx-8,mouthY-2,16,10,0.1,Math.PI-0.1,BLACK,2);circle(cx,mouthY+2,2,[255,100,100]);}
+    else circle(cx,mouthY+1,3,BLACK);
+    for(const p of this.particles)p.draw();
+    setFont(12);ctx.textAlign="center";ctx.textBaseline="top";
+    const tw=ctx.measureText(this.name).width;
+    ellipse(cx-tw/2-4,r.y-22,tw+8,16,[0,0,0],0.47);
+    ctx.fillStyle=css(WHITE);ctx.fillText(this.name,cx,r.y-20);
+  }
+}
+
+/* ================= 特殊关卡：切椰子 ================= */
+class SpecialStage{
+  constructor(game){
+    this.game=game;this.t=17;this.target=100;this.active=false;this.result=null;
+    this.SLICE_DIST_THRESHOLD=240.0;
+  }
+  start(){
+    this.startT=now();this.md=false;this.trailPoints=[];this.active=true;this.result=null;
+    this.coconut=new Coconut(WIDTH/2,HEIGHT/2);this.particles=[];this.cutAnimationTimer=0;
+    this.enterPos=null;this.inCoconut=false;this.hasCut=false;this.rem=this.t;
+  }
+  update(){
+    if(!this.active)return;
+    this.rem=Math.max(0,this.t-(now()-this.startT)/1000);
+    for(const p of this.trailPoints.slice()){p.life--;if(p.life<=0)this.trailPoints.splice(this.trailPoints.indexOf(p),1);}
+    if(this.coconut)this.coconut.update();
+    for(const p of this.particles.slice()){p.update();if(p.life<=0)this.particles.splice(this.particles.indexOf(p),1);}
+    if(this.coconut&&this.coconut.is_cut){
+      this.cutAnimationTimer++;
+      if(this.cutAnimationTimer>60){this.active=false;this.result="ok";}
+    }
+    if(this.rem<=0){this.active=false;this.result="fail";}
+  }
+  draw(){
+    if(!this.active)return;
+    ctx.fillStyle=css([30,40,25]);ctx.fillRect(0,0,WIDTH,HEIGHT);
+    if(this.coconut){
+      this.coconut.draw();
+      if(!this.coconut.is_cut){
+        drawTextCenter(`时间：${this.rem.toFixed(1)}秒`,40,WHITE,50);
+        drawTextCenter(`${this.coconut.hit_count}/${this.target}`,40,GOLD,100);
+        drawTextCenter("快速切椰子！",20,YELLOW,160);
+        // 刀光
+        const pts=this.trailPoints;
+        if(pts.length>1){
+          const trail=TRAILS[this.game.cur_trail],total=pts.length;
+          const rainbow=[[255,0,0],[255,127,0],[255,255,0],[0,255,0],[0,0,255],[75,0,130],[148,0,211]];
+          for(let i=0;i<pts.length-1;i++){
+            const p1=pts[i],p2=pts[i+1],tPos=i/Math.max(1,total-1),tLife=(p1.life+p2.life)/40;
+            const alpha=clamp(Math.floor(255*Math.pow(tPos,1.2)*tLife)+20,10,255)/255;
+            const w=3+18*tPos,ang=Math.atan2(p2.y-p1.y,p2.x-p1.x),perp=ang+Math.PI/2;
+            const dx=Math.cos(perp)*w/2,dy=Math.sin(perp)*w/2;
+            const c=trail.color==="rainbow"?rainbow[i%7]:trail.color;
+            poly([[p1.x+dx,p1.y+dy],[p1.x-dx,p1.y-dy],[p2.x-dx,p2.y-dy],[p2.x+dx,p2.y+dy]],c,alpha);
+          }
+        }
+      }else{
+        drawTextCenter("椰子切开啦！",40,GOLD,HEIGHT/2-50);
+        drawTextCenter("准备进入冰火人关卡...",28,WHITE,HEIGHT/2+20);
+      }
+    }
+    for(const p of this.particles)p.draw();
+  }
+  onDown(){if(!this.active||!this.coconut||this.coconut.is_cut)return;
+    this.md=true;this.trailPoints=[];this.enterPos=null;this.inCoconut=false;}
+  onUp(){this.md=false;this.enterPos=null;this.inCoconut=false;}
+  onMove(mx,my){
+    if(!this.active||!this.coconut||this.coconut.is_cut||!this.md)return;
+    this.trailPoints.push(new TrailPoint(mx,my));
+    if(this.trailPoints.length>25)this.trailPoints.shift();
+    const inside=Math.hypot(mx-this.coconut.x,my-this.coconut.y)<this.coconut.radius+30;
+    if(inside&&!this.inCoconut){this.enterPos=[mx,my];this.inCoconut=true;}
+    else if(!inside&&this.inCoconut){
+      if(this.enterPos){
+        const dist=Math.hypot(mx-this.enterPos[0],my-this.enterPos[1]);
+        if(dist>=this.SLICE_DIST_THRESHOLD){
+          if(!this.hasCut&&this.coconut.hit()&&this.coconut.hit_count>=this.target){
+            this.hasCut=true;sfx("coconut_cut");this.coconut.cutCoconut();
+            this.particles.push(...this.coconut.createCutEffect());
+          }else sfx("coconut_hit");
+        }
+      }
+      this.inCoconut=false;this.enterPos=null;
+    }
+  }
+}
+
+/* ================= 主游戏 ================= */
+class FruitGame{
+  constructor(){
+    [this.persist_score,this.persist_coin,this.pity,this.unlocked_bg,this.cur_bg,
+     this.unlocked_trail,this.cur_trail,this.high_score]=loadData();
+    this.special=new SpecialStage(this);
+    this.special_used=false;
+    this.createButtons();
+    this.reset();
+    this.refreshButtonsState();
+    this.countdown_active=false;this.countdown_start_time=0;this.countdown_number=3;
+    this.countdown_go=false;this.countdown_go_start=0;
+    this.is_in_draw_page=false;this.playing_video=false;
+    this.screen_flash=new ScreenFlash();
+    // 冰火人状态
+    this.icefireActive=false;
+  }
+  createButtons(){
+    const bw=100,bh=45,gap=40,sx=(WIDTH-(bw*2+gap))/2;
+    this.draw_buttons=[new Button(sx,140,bw,bh,"单抽",BUTTON_GREEN,[80,220,80]),
+      new Button(sx+bw+gap,140,bw,bh,"十连",BUTTON_PINK,[255,150,200]),
+      new Button(WIDTH/2-60,200,120,40,"返回游戏",RED,[255,80,80])];
+    const sw=70,sh=35,sxs=(WIDTH-(sw*6+5*5))/2;
+    this.bg_buttons=[];this.trail_buttons=[];
+    for(let i=0;i<6;i++){const col=BG_BUTTON_COLORS[i];
+      this.bg_buttons.push(new Button(sxs+i*(sw+5),HEIGHT-105,sw,sh,BG_NAMES[i].slice(0,2),col,col.map(v=>Math.min(255,v+40))));}
+    for(let i=0;i<6;i++){const col=TRAIL_BUTTON_COLORS[i];
+      this.trail_buttons.push(new Button(sxs+i*(sw+5),HEIGHT-65,sw,sh,TRAILS[i].name.slice(0,2),col,col.map(v=>Math.min(255,v+40))));}
+    this.main_buttons=[new Button(WIDTH/2-100,440,80,45,"开始",GOLD,[255,220,80]),
+      new Button(WIDTH/2+20,440,80,45,"抽卡",BLUE,[80,160,255]),
+      new Button(WIDTH/2-50,500,100,40,"清空存档",RED,[255,80,80])];
+    this.over_buttons=[new Button(WIDTH/2-100,420,80,45,"抽卡",BLUE,[80,160,255]),
+      new Button(WIDTH/2+20,420,80,45,"重开",GOLD,[255,220,80])];
+  }
+  refreshButtonsState(){
+    this.bg_buttons.forEach((b,i)=>{b.enabled=this.unlocked_bg[i];b.selected=i===this.cur_bg;});
+    this.trail_buttons.forEach((b,i)=>{b.enabled=this.unlocked_trail[i];b.selected=i===this.cur_trail;});
+  }
+  reset(){
+    this.score=0;this.life=MAX_LIFE;this.combo=0;this.last_cut=0;
+    this.start=false;this.over=false;this.fruits=[];this.halves=[];
+    this.trail=new BladeTrail();this.spawn_t=0;this.spawn_int=70;
+    this.md=false;this.draw_page=false;this.single_card=null;this.ten_cards=[];
+    this.juice=[];this.special_used=false;this.temp_score=0;
+    this.countdown_active=false;this.countdown_number=3;this.countdown_go=false;this.countdown_go_start=0;
+    this.is_in_draw_page=false;this.playing_video=false;
+    this.explosion_particles=[];this.fire_effects=[];this.bomb_fragments=[];
+    this.mouse_down=false;this.floating_combo_texts=[];
+  }
+  clearAllEffects(){this.halves=[];this.juice=[];this.trail.clear();this.floating_combo_texts=[];}
+  save(){
+    this.persist_score+=this.temp_score;
+    this.persist_coin+=Math.floor(this.persist_score/SCORE_TO_COIN);
+    this.persist_score%=SCORE_TO_COIN;
+    if(this.score>this.high_score)this.high_score=this.score;
+    saveData(this.persist_score,this.persist_coin,this.pity,this.unlocked_bg,this.cur_bg,this.unlocked_trail,this.cur_trail,this.high_score);
+  }
+  addScoreAndConvert(add){
+    this.score+=add;this.temp_score+=add;
+    while(this.temp_score>=SCORE_TO_COIN){this.persist_coin++;this.temp_score-=SCORE_TO_COIN;}
+    this.save();
+  }
+  switchBg(i){if(i>=0&&i<this.unlocked_bg.length&&this.unlocked_bg[i]){this.cur_bg=i;this.save();this.refreshButtonsState();}}
+  switchTrail(i){if(i>=0&&i<this.unlocked_trail.length&&this.unlocked_trail[i]){this.cur_trail=i;this.save();this.refreshButtonsState();}}
+
+  drawCard(){
+    const pool=[];
+    for(const cfg of CARD_POOL){const w=cfg.rank===1?220:(cfg.rank===2?25:10);for(let i=0;i<w;i++)pool.push(cfg);}
+    const cfg=pool[randi(0,pool.length-1)];
+    return [{name:cfg.name,color:cfg.color,rank:cfg.rank,type:cfg.type,bg_idx:cfg.bg_idx??-1,trail_idx:cfg.trail_idx??-1},cfg.rank];
+  }
+  highRankCard(){
+    const pool=[];
+    for(const cfg of CARD_POOL.filter(c=>c.rank>=2)){const w=cfg.rank===3?10:25;for(let i=0;i<w;i++)pool.push(cfg);}
+    const cfg=pool[randi(0,pool.length-1)];
+    return [{name:cfg.name,color:cfg.color,rank:cfg.rank,type:cfg.type,bg_idx:cfg.bg_idx??-1,trail_idx:cfg.trail_idx??-1},cfg.rank];
+  }
+  playDrawVideo(rank,isTen=false,hasGold=false){
+    let soundName,videoName;
+    if(isTen){soundName=hasGold?"ten_gold":"ten_nogold";videoName=soundName;}
+    else{
+      if(rank===3){soundName="single_gold";videoName="single_gold";}
+      else if(rank===2){soundName="single_purple";videoName="single_purple";}
+      else{soundName="single_blue";videoName="single_blue";}
+    }
+    Music.pause();
+    sfx(soundName,1);
+    vidEl.src=VIDURL[videoName]||VID[videoName];vidEl.style.display="block";
+    vidEl.currentTime=0;
+    const p=vidEl.play();if(p)p.catch(()=>{this.onVideoEnd();});
+    this.playing_video=true;
+  }
+  onVideoEnd(){
+    if(!this.playing_video)return;
+    this.playing_video=false;vidEl.style.display="none";vidEl.pause();vidEl.removeAttribute("src");vidEl.load();
+    if(this.draw_page)Music.resume();
+  }
+  drawOne(){
+    if(this.persist_coin<DRAW_SINGLE)return false;
+    this.persist_coin-=DRAW_SINGLE;this.ten_cards=[];this.pity++;
+    let card,rk;
+    if(this.pity>=PITY_MAX){this.pity=0;[card,rk]=this.highRankCard();}
+    else[card,rk]=this.drawCard();
+    this.single_card=card;
+    if(card.rank===3)this.pity=0;
+    if(card.type==="bg"&&card.bg_idx>=0&&card.bg_idx<this.unlocked_bg.length)this.unlocked_bg[card.bg_idx]=true;
+    if(card.type==="trail"&&card.trail_idx>=0&&card.trail_idx<this.unlocked_trail.length)this.unlocked_trail[card.trail_idx]=true;
+    this.save();this.refreshButtonsState();
+    this.playDrawVideo(rk,false);
+    return true;
+  }
+  drawTen(){
+    if(this.persist_coin<DRAW_TEN)return false;
+    this.persist_coin-=DRAW_TEN;this.single_card=null;
+    const cards=[];let hasGold=false;
+    for(let i=0;i<10;i++){
+      this.pity++;let card,rank;
+      if(this.pity>=PITY_MAX){
+        this.pity=0;const goldPool=CARD_POOL.filter(c=>c.rank===3);
+        const cfg=goldPool[randi(0,goldPool.length-1)];
+        card={name:cfg.name,color:cfg.color,rank:3,type:cfg.type,bg_idx:cfg.bg_idx??-1,trail_idx:cfg.trail_idx??-1};
+        hasGold=true;rank=3;
+      }else{
+        [card,rank]=this.drawCard();
+        if(rank===3){hasGold=true;this.pity=0;}
+      }
+      cards.push(card);
+    }
+    if(!cards.some(c=>c.rank>=2)){
+      const pp=CARD_POOL.filter(c=>c.rank===2);
+      if(pp.length){const cfg=pp[randi(0,pp.length-1)];
+        cards[cards.length-1]={name:cfg.name,color:cfg.color,rank:2,type:cfg.type,bg_idx:cfg.bg_idx??-1,trail_idx:cfg.trail_idx??-1};}
+    }
+    this.ten_cards=cards;
+    for(const c of cards){
+      if(c.type==="bg"&&c.bg_idx>=0&&c.bg_idx<this.unlocked_bg.length)this.unlocked_bg[c.bg_idx]=true;
+      if(c.type==="trail"&&c.trail_idx>=0&&c.trail_idx<this.unlocked_trail.length)this.unlocked_trail[c.trail_idx]=true;
+    }
+    this.save();this.refreshButtonsState();
+    this.playDrawVideo(0,true,hasGold);
+    return true;
+  }
+
+  spawn(){
+    this.spawn_t++;
+    if(this.spawn_t>=this.spawn_int){
+      this.fruits.push(new Fruit());this.spawn_t=0;
+      if(this.spawn_int>40)this.spawn_int-=0.4;
+      sfx("throw");
+    }
+  }
+  checkCut(){
+    if(this.trail.points.length<2)return;
+    const t=now();
+    for(const f of this.fruits.slice()){
+      if(f.cut||f.out)continue;
+      for(const pt of this.trail.points){
+        if(Math.hypot(pt.x-f.x,pt.y-f.y)<f.radius+SLICE_THRESHOLD){
+          f.cut=true;
+          if(!f.is_bomb){
+            sfx("slice");
+            this.halves.push(...f.createHalves(pt.x,pt.y));
+            const c=f.type==="apple"?[245,100,90]:f.type==="orange"?[255,170,80]:f.type==="peach"?[255,200,150]:[80,200,80];
+            if(this.juice.length<MAX_JUICE)for(let i=0;i<15;i++)this.juice.push(new JuiceParticle(f.x,f.y,c));
+            this.combo=(t-this.last_cut<COMBO_TIME)?this.combo+1:1;
+            this.addScoreAndConvert(10*this.combo);
+            if(this.combo>1)this.floating_combo_texts.push(new FloatingComboText(f.x,f.y,`${this.combo}连击`));
+            this.last_cut=t;
+          }else{
+            sfx("bomb",1);this.screen_flash.start();
+            for(let i=0;i<30;i++)this.bomb_fragments.push(new BombFragment(f.x,f.y));
+            for(let i=0;i<15;i++)this.fire_effects.push(new FireEffect(f.x,f.y));
+            this.life--;this.combo=0;
+            if(this.life<=0){this.over=true;this.save();sfx("end");}
+          }
+          this.fruits.splice(this.fruits.indexOf(f),1);
+          break;
+        }
+      }
+    }
+  }
+  update(){
+    if(!this.start||this.over||this.draw_page||this.special.active||this.countdown_active||this.countdown_go||this.playing_video)return;
+    if(this.score>=SPECIAL_SCORE&&!this.special_used){this.special_used=true;this.special.start();return;}
+    this.spawn();
+    for(const f of this.fruits)f.update();
+    for(const h of this.halves.slice()){h.update();if(h.life<=0)this.halves.splice(this.halves.indexOf(h),1);}
+    for(const p of this.juice.slice()){p.update();if(p.life<=0)this.juice.splice(this.juice.indexOf(p),1);}
+    for(const p of this.bomb_fragments.slice()){p.update();if(p.life<=0)this.bomb_fragments.splice(this.bomb_fragments.indexOf(p),1);}
+    for(const f of this.fire_effects.slice()){f.update();if(f.life<=0)this.fire_effects.splice(this.fire_effects.indexOf(f),1);}
+    for(const t of this.floating_combo_texts.slice()){t.update();if(t.life<=0)this.floating_combo_texts.splice(this.floating_combo_texts.indexOf(t),1);}
+    const kept=[];
+    for(const f of this.fruits){
+      if(!f.out&&!f.cut)kept.push(f);
+      if(f.out&&!f.is_bomb&&!f.cut){
+        this.life--;
+        if(this.life<=0){this.over=true;this.save();sfx("end");}
+      }
+    }
+    this.fruits=kept;
+    this.screen_flash.update();
+  }
+
+  /* ---------- 界面绘制 ---------- */
+  renderBg(){const im=IMG["bg"+this.cur_bg];if(im)ctx.drawImage(im,0,0,WIDTH,HEIGHT);else{ctx.fillStyle="#000";ctx.fillRect(0,0,WIDTH,HEIGHT);}}
+  drawUI(){
+    drawTextCenter(`历史最高分: ${this.high_score}`,28,GOLD,15);
+    textBorder(`生命: ${this.life}/${MAX_LIFE}`,28,RED,WIDTH-150,15);
+    textBorder(`本局分数: ${this.score}`,28,WHITE,20,15);
+    textBorder(`抽卡币: ${this.persist_coin}`,20,WHITE,20,55);
+    setFont(20);const pw=ctx.measureText(`保底进度: ${this.pity}/${PITY_MAX}`).width;
+    textBorder(`保底进度: ${this.pity}/${PITY_MAX}`,20,SILVER,WIDTH-pw-20,55);
+    if(this.score<SPECIAL_SCORE)drawTextCenter(`达到 ${SPECIAL_SCORE} 分开启奖励关卡`,20,SILVER,55);
+    const future=Math.floor(this.temp_score/SCORE_TO_COIN);
+    if(future>0)drawTextCenter(`本局结束后还可获得 ${future} 抽卡币`,16,GOLD,HEIGHT-30);
+  }
+  drawDraw(){
+    this.renderBg();
+    drawTextCenter("抽卡商城",40,GOLD,25);
+    drawTextCenter(`抽卡币: ${this.persist_coin}`,28,WHITE,70);
+    drawTextCenter(`保底进度: ${this.pity}/${PITY_MAX}`,20,SILVER,105);
+    for(const b of this.draw_buttons)b.draw();
+    const bgColors={1:BLUE,2:BLUE,3:PURPLE,4:PURPLE,5:GOLD};
+    const bgItems=[["幻塔背景",1,"22%"],["异环背景",2,"22%"],["崩铁背景",3,"2.5%"],["鸣潮背景",4,"2.5%"],["原神背景",5,"1%"]];
+    setFont(20);
+    let maxW=0;
+    for(const [name,idx,rate] of bgItems){const t=`${this.unlocked_bg[idx]?"已解锁":"未解锁"}  ${name}  ${rate}`;maxW=Math.max(maxW,ctx.measureText(t).width);}
+    const boxW=maxW+30;
+    ctx.textAlign="left";ctx.fillStyle=css(WHITE);ctx.fillText("背景卡池",15,15);
+    let y=45;
+    for(const [name,idx,rate] of bgItems){
+      const t=`${this.unlocked_bg[idx]?"已解锁":"未解锁"}  ${name}  ${rate}`;
+      const h=26;
+      rrect(10,y-2,boxW,h,5,this.unlocked_bg[idx]?bgColors[idx]:[60,60,60]);
+      rrect(10,y-2,boxW,h,5,[0,0,0],0,WHITE,1);
+      ctx.fillStyle=css(WHITE);ctx.textBaseline="top";ctx.fillText(t,25,y+1);
+      y+=28;
+    }
+    const trailItems=[["黄铜刀光",1,"22%"],["寒冰刀光",2,"22%"],["暗影刀光",3,"2.5%"],["火焰刀光",4,"2.5%"],["彩虹刀光",5,"1%"]];
+    maxW=0;
+    for(const [name,idx,rate] of trailItems){const t=`${this.unlocked_trail[idx]?"已解锁":"未解锁"}  ${name}  ${rate}`;maxW=Math.max(maxW,ctx.measureText(t).width);}
+    const boxW2=maxW+30;
+    ctx.textAlign="left";ctx.fillStyle=css(WHITE);ctx.fillText("刀光卡池",WIDTH-ctx.measureText("刀光卡池").width-15,15);
+    y=45;
+    for(const [name,idx,rate] of trailItems){
+      const t=`${this.unlocked_trail[idx]?"已解锁":"未解锁"}  ${name}  ${rate}`;
+      rrect(WIDTH-boxW2-10,y-2,boxW2,26,5,this.unlocked_trail[idx]?bgColors[idx]:[60,60,60]);
+      rrect(WIDTH-boxW2-10,y-2,boxW2,26,5,[0,0,0],0,WHITE,1);
+      ctx.fillStyle=css(WHITE);ctx.fillText(t,WIDTH-boxW2-10+15,y+1);
+      y+=28;
+    }
+    // 卡片展示
+    const cw=84,ch=100,gap2=12;
+    const drawCardRect=(cd,x,y)=>{
+      rrect(x,y,cw,ch,8,cd.color);rrect(x,y,cw,ch,8,[0,0,0],0,WHITE,2);
+      if(cd.rank===3){const a=(100+100*Math.sin(now()/500))/255;
+        rrect(x-5,y-5,cw+10,ch+10,12,[255,255,200],a*0.8);}
+      const name=cd.name.length>5?cd.name.slice(0,4)+"..":cd.name;
+      setFont(20);ctx.textAlign="center";ctx.textBaseline="middle";
+      ctx.fillStyle=css(BLACK);ctx.fillText(name,x+cw/2,y+ch/2);
+    };
+    if(this.ten_cards.length){
+      const totalW=cw*5+gap2*4,sx=(WIDTH-totalW)/2,sy=(HEIGHT-ch*2-gap2)/2+60;
+      this.ten_cards.slice(0,10).forEach((cd,idx)=>{
+        const row=Math.floor(idx/5),col=idx%5;
+        drawCardRect(cd,sx+col*(cw+gap2),sy+row*(ch+gap2));
+      });
+    }else if(this.single_card){
+      const cx=(WIDTH-cw)/2,sy=(HEIGHT-ch*2-gap2)/2+60,cy=sy+(ch*2+gap2)/2-ch/2;
+      drawCardRect(this.single_card,cx,cy);
+    }
+    // 底部切换按钮
+    setFont(20);ctx.textAlign="left";ctx.textBaseline="top";
+    const sxs=(WIDTH-(70*6+5*5))/2;
+    ctx.fillStyle=css(WHITE);
+    ctx.fillText("切换背景：",sxs-ctx.measureText("切换背景：").width-10,HEIGHT-105+8);
+    for(const b of this.bg_buttons)b.draw();
+    ctx.fillText("切换刀光：",sxs-ctx.measureText("切换刀光：").width-10,HEIGHT-65+8);
+    for(const b of this.trail_buttons)b.draw();
+  }
+  drawStart(){
+    this.renderBg();
+    ctx.globalAlpha=0.24;ctx.fillStyle="#000";ctx.fillRect(0,0,WIDTH,HEIGHT);ctx.globalAlpha=1;
+    drawTextCenter("经典切水果",40,WHITE,120);
+    drawTextCenter("按住鼠标滑动切割水果",28,WHITE,210);
+    drawTextCenter("避开炸弹，漏掉水果扣除生命",28,WHITE,260);
+    drawTextCenter("点击下方按钮开始游戏",20,GOLD,340);
+    drawTextCenter(`历史最高分: ${this.high_score}`,20,GOLD,390);
+    if(!audioUnlocked)drawTextCenter("（点击页面任意位置开启声音）",16,SILVER,560);
+    for(const b of this.main_buttons)b.draw();
+  }
+  drawOver(){
+    this.renderBg();
+    ctx.globalAlpha=0.27;ctx.fillStyle="#000";ctx.fillRect(0,0,WIDTH,HEIGHT);ctx.globalAlpha=1;
+    drawTextCenter("游戏结束",40,RED,120);
+    drawTextCenter(`本局分数: ${this.score}`,28,WHITE,200);
+    drawTextCenter(`累计抽卡币: ${this.persist_coin}`,28,GOLD,260);
+    drawTextCenter(`保底进度: ${this.pity}/${PITY_MAX}`,20,SILVER,320);
+    drawTextCenter(`历史最高分: ${this.high_score}`,20,GOLD,360);
+    for(const b of this.over_buttons)b.draw();
+  }
+  drawCountdown(){
+    ctx.globalAlpha=0.7;ctx.fillStyle="#000";ctx.fillRect(0,0,WIDTH,HEIGHT);ctx.globalAlpha=1;
+    if(this.countdown_go){
+      const e=now()-this.countdown_go_start;
+      if(e<500)drawTextCenter("GO!",150,GOLD,HEIGHT/2-75);
+      else{this.countdown_go=false;this.start=true;this.countdown_active=false;this.trail.clear();this.mouse_down=false;}
+      return;
+    }
+    const e=(now()-this.countdown_start_time)/1000;
+    const num=3-Math.floor(e);
+    if(num!==this.countdown_number)this.countdown_number=num;
+    if(this.countdown_number>0){
+      const col=this.countdown_number===1?GOLD:this.countdown_number===2?ORANGE:RED;
+      setFont(180);ctx.textAlign="center";ctx.textBaseline="middle";
+      ctx.fillStyle=css(BLACK);ctx.fillText(String(this.countdown_number),WIDTH/2+5,HEIGHT/2+5);
+      ctx.fillStyle=css(col);ctx.fillText(String(this.countdown_number),WIDTH/2,HEIGHT/2);
+    }
+    if(e>=3){this.countdown_go=true;this.countdown_go_start=now();}
+  }
+
+  /* ---------- 冰火人 ---------- */
+  startIcefire(){
+    Music.stop();Music.play("icefire",1);
+    this.if_level=1;this.if_over=false;this.if_clear=false;this.if_parts=[];this.if_texts=[];
+    this.if_flowers=[];for(let i=0;i<15;i++)this.if_flowers.push({x:randi(0,WIDTH),y:randi(450,580),
+      color:[[255,200,100],[255,100,150],[150,200,100]][randi(0,2)]});
+    this.loadIcefireLevel();
+    this.icefireActive=true;
+  }
+  loadIcefireLevel(){
+    const [plats,lava,water]=LEVELS[this.if_level-1];
+    this.if_plats=plats;this.if_lava=lava;this.if_water=water;
+    const step=plats.filter(p=>!(p.y>=550&&p.w>=700));
+    const n=step.length;const base=Math.floor(n/3);let rem=n%3;
+    let types=[].concat(Array(base).fill(0),Array(base).fill(1),Array(base).fill(2));
+    if(rem>0){const pool=[0,1,2];for(let i=0;i<rem;i++){const idx=randi(0,pool.length-1);types.push(pool[idx]);pool.splice(idx,1);}}
+    for(let i=types.length-1;i>0;i--){const j=randi(0,i);[types[i],types[j]]=[types[j],types[i]];}
+    this.if_fire=[];this.if_water_coins=[];this.if_common=[];
+    step.forEach((p,i)=>{
+      const c={x:p.x+p.w/2-10,y:p.y-30,w:20,h:20};
+      if(types[i]===0)this.if_fire.push(c);else if(types[i]===1)this.if_water_coins.push(c);else this.if_common.push(c);
+    });
+    this.if_fireP=new CutePlayer(80,500,"KeyA","KeyD","KeyW","火男","fire");
+    this.if_iceP=new CutePlayer(WIDTH-100,500,"ArrowLeft","ArrowRight","ArrowUp","冰女","water");
+    this.if_startT=now();
+  }
+  updateIcefire(){
+    const t=now();
+    if(t-this.if_startT>ICEFIRE_DELAY&&!this.if_over){
+      const f=this.if_fireP,i=this.if_iceP,plats=this.if_plats;
+      f.move(plats);i.move(plats);
+      if(rectsCollide(f.rect,this.if_water))this.if_over=true;
+      if(rectsCollide(i.rect,this.if_lava))this.if_over=true;
+      const collect=(arr,who)=>{
+        for(const c of arr.slice()){
+          if(rectsCollide(f.rect,c)||rectsCollide(i.rect,c)){
+            arr.splice(arr.indexOf(c),1);this.persist_coin+=10;
+            this.if_texts.push(["+10",c.x+10,c.y+10-25,35]);
+            this.if_parts.push(new CuteParticle(c.x+10,c.y+10,GOLD,"star"));
+            if(who==="both"){if(rectsCollide(f.rect,c))f.beHappy();if(rectsCollide(i.rect,c))i.beHappy();}
+            else who.beHappy();
+            this.save();
+          }
+        }
+      };
+      for(const c of this.if_fire.slice()){if(rectsCollide(f.rect,c)){this.if_fire.splice(this.if_fire.indexOf(c),1);
+        this.persist_coin+=10;this.if_texts.push(["+10",c.x+10,c.y-15,35]);this.if_parts.push(new CuteParticle(c.x+10,c.y+10,GOLD,"star"));f.beHappy();this.save();}}
+      for(const c of this.if_water_coins.slice()){if(rectsCollide(i.rect,c)){this.if_water_coins.splice(this.if_water_coins.indexOf(c),1);
+        this.persist_coin+=10;this.if_texts.push(["+10",c.x+10,c.y-15,35]);this.if_parts.push(new CuteParticle(c.x+10,c.y+10,GOLD,"star"));i.beHappy();this.save();}}
+      for(const c of this.if_common.slice()){if(rectsCollide(f.rect,c)||rectsCollide(i.rect,c)){this.if_common.splice(this.if_common.indexOf(c),1);
+        this.persist_coin+=10;this.if_texts.push(["+10",c.x+10,c.y-15,35]);this.if_parts.push(new CuteParticle(c.x+10,c.y+10,GOLD,"star"));
+        if(rectsCollide(f.rect,c))f.beHappy();if(rectsCollide(i.rect,c))i.beHappy();this.save();}}
+      if(!this.if_over&&!this.if_fire.length&&!this.if_water_coins.length&&!this.if_common.length){
+        this.if_level++;
+        if(this.if_level>MAX_LEVEL)this.if_clear=true;
+        else this.loadIcefireLevel();
+      }
+    }
+    for(const p of this.if_parts.slice()){p.update();if(p.life<=0)this.if_parts.splice(this.if_parts.indexOf(p),1);}
+    for(const t2 of this.if_texts.slice()){t2[2]-=1.5;t2[3]--;if(t2[3]<=0)this.if_texts.splice(this.if_texts.indexOf(t2),1);}
+    if(this.if_over||this.if_clear){this.icefireActive=false;Music.stop();}
+  }
+  drawIcefire(){
+    ctx.fillStyle=css([180,220,150]);ctx.fillRect(0,0,WIDTH,HEIGHT);
+    ctx.fillStyle=css([100,160,70]);ctx.fillRect(0,HEIGHT-150,WIDTH,150);
+    for(const fl of this.if_flowers){circle(fl.x,fl.y,3,fl.color);circle(fl.x,fl.y-2,2,[255,200,50]);}
+    for(const p of this.if_plats){rrect(p.x,p.y,p.w,p.h,5,[180,140,80]);rrect(p.x+3,p.y+1.5,p.w-6,p.h-3,3,[200,160,100]);}
+    const lava=this.if_lava,water=this.if_water;
+    for(let i=0;i<3;i++){ctx.globalAlpha=(180-i*30)/255;ctx.fillStyle=css([255,80,0]);ctx.fillRect(lava.x,lava.y+i*5,lava.w,5);}
+    for(let i=0;i<3;i++){ctx.globalAlpha=(180-i*30)/255;ctx.fillStyle=css([80,150,255]);ctx.fillRect(water.x,water.y+i*5,water.w,5);}
+    ctx.globalAlpha=1;
+    const drawStarCoin=(c,outer,inner)=>{
+      const ang=now()/100,cx=c.x+10,cy=c.y+10+Math.sin(ang*2)*2,pts=[];
+      for(let i=0;i<5;i++){const r1=(i*72-90)*Math.PI/180;pts.push([cx+10*Math.cos(r1),cy+10*Math.sin(r1)]);}
+      for(let i=0;i<5;i++){const r2=(i*72+36-90)*Math.PI/180;pts.push([cx+5*Math.cos(r2),cy+5*Math.sin(r2)]);}
+      // 按五角星顺序交错
+      const ordered=[];for(let i=0;i<5;i++){ordered.push(pts[i]);ordered.push(pts[5+i]);}
+      poly(ordered,outer);poly(ordered.filter((_,k)=>k%2===0),inner);
+    };
+    for(const c of this.if_fire)drawStarCoin(c,[255,50,50],[255,150,100]);
+    for(const c of this.if_water_coins)drawStarCoin(c,[50,100,255],[100,180,255]);
+    for(const c of this.if_common)drawStarCoin(c,GOLD,GOLD_LIGHT);
+    for(const p of this.if_parts)p.draw();
+    for(const t2 of this.if_texts){
+      const a=t2[3]/35;
+      setFont(48);ctx.textAlign="left";ctx.textBaseline="top";ctx.globalAlpha=a/2;ctx.fillStyle=css([255,255,100]);
+      for(const [ox,oy] of[[-22,-2],[-18,-2],[-22,2],[-18,2]])ctx.fillText(t2[0],t2[1]+ox,t2[2]+oy);
+      ctx.globalAlpha=a;ctx.fillStyle=css([255,100,0]);ctx.fillText(t2[0],t2[1]-20,t2[2]);ctx.globalAlpha=1;
+    }
+    this.if_fireP.draw();this.if_iceP.draw();
+    textBorder(`抽卡币: ${this.persist_coin}`,28,GOLD,BLACK?10:10,10);
+    textBorder(`关卡: ${this.if_level}/${MAX_LEVEL}`,20,WHITE,10,50);
+    const total=this.if_fire.length+this.if_water_coins.length+this.if_common.length;
+    drawTextCenter(`火男: W A D (怕水) | 冰女: ↑ ← → (怕岩浆) | 剩余 ${total} 钱币`,16,WHITE,550);
+  }
+
+  /* ---------- 事件 ---------- */
+  updateHover(mx,my){
+    const sets=[this.draw_buttons,this.bg_buttons,this.trail_buttons,this.main_buttons,this.over_buttons];
+    for(const s of sets)for(const b of s)b.isHover=b.contains(mx,my);
+  }
+  onPointerDown(mx,my){
+    if(this.playing_video)return;
+    if(this.special.active){this.special.onDown();return;}
+    if(this.icefireActive)return;
+    if(this.draw_page){
+      if(!this.is_in_draw_page){this.is_in_draw_page=true;Music.pause();Music.play("draw_bgm",1);}
+      for(let i=0;i<this.draw_buttons.length;i++){
+        if(this.draw_buttons[i].enabled&&this.draw_buttons[i].contains(mx,my)){
+          if(i===0)this.drawOne();else if(i===1)this.drawTen();
+          else{this.draw_page=false;this.is_in_draw_page=false;Music.play("menu",0.5);}
+          return;
+        }
+      }
+      for(let i=0;i<6;i++){if(this.bg_buttons[i].enabled&&this.bg_buttons[i].contains(mx,my))this.switchBg(i);}
+      for(let i=0;i<6;i++){if(this.trail_buttons[i].enabled&&this.trail_buttons[i].contains(mx,my))this.switchTrail(i);}
+      return;
+    }
+    if(!this.start&&!this.over){
+      if(this.is_in_draw_page){this.is_in_draw_page=false;Music.play("menu",0.5);}
+      for(let i=0;i<this.main_buttons.length;i++){
+        if(this.main_buttons[i].contains(mx,my)){
+          if(i===0){this.start=true;Music.stop();sfx("start");}
+          else if(i===1){this.draw_page=true;}
+          else{
+            resetData();
+            [this.persist_score,this.persist_coin,this.pity,this.unlocked_bg,this.cur_bg,
+             this.unlocked_trail,this.cur_trail,this.high_score]=loadData();
+            this.temp_score=this.persist_score;this.persist_score=0;
+            this.reset();this.refreshButtonsState();Music.play("menu",0.5);
+          }
+          return;
+        }
+      }
+      return;
+    }
+    if(this.over){
+      for(let i=0;i<this.over_buttons.length;i++){
+        if(this.over_buttons[i].contains(mx,my)){
+          if(i===0)this.draw_page=true;
+          else{this.reset();Music.play("menu",0.5);}
+          return;
+        }
+      }
+      return;
+    }
+    if(this.start&&!this.over&&!this.countdown_active&&!this.countdown_go){
+      this.mouse_down=true;this.trail.clear();
+    }
+  }
+  onPointerUp(){
+    if(this.special.active){this.special.onUp();return;}
+    this.mouse_down=false;this.trail.clear();
+  }
+  onPointerMove(mx,my){
+    this.updateHover(mx,my);
+    if(this.special.active){this.special.onMove(mx,my);return;}
+    if(this.mouse_down&&this.start&&!this.over&&!this.draw_page&&!this.countdown_active&&!this.countdown_go&&!this.playing_video)
+      this.trail.add(mx,my);
+  }
+
+  /* ---------- 特殊关卡结算 ---------- */
+  afterSpecial(){
+    if(this.special.result==="ok"){
+      this.special.result=null;this.startIcefire();return;
+    }
+    if(this.special.result==="fail"){
+      this.special.result=null;this.clearAllEffects();this.startCountdown();
+    }
+  }
+  startCountdown(){
+    this.clearAllEffects();
+    this.countdown_active=true;this.countdown_start_time=now();this.countdown_number=3;
+    this.countdown_go=false;this.draw_page=false;
+    sfx("countdown",1);
+    if(this.life<=0){this.over=true;this.save();}
+  }
+  afterIcefire(){
+    this.clearAllEffects();this.startCountdown();
+  }
+}
+
+/* ================= 开场动画 ================= */
+const Opening={
+  scene:0,startTime:0,
+  start(){this.scene=0;this.startTime=now();},
+  update(){
+    const e=now()-this.startTime;
+    const dur=this.scene===0?4000:3000,fade=500;
+    if(e>dur){this.scene++;this.startTime=now();return this.scene<3;}
+    ctx.fillStyle="#000";ctx.fillRect(0,0,WIDTH,HEIGHT);
+    const a=e<fade?e/fade:(e>dur-fade?(dur-e)/fade:1);
+    ctx.globalAlpha=a;
+    if(this.scene===0){
+      setFont(32);ctx.textAlign="left";ctx.textBaseline="top";
+      const l1="谨以此游戏，纪念我们的童年，",l2="那是一段小有遗憾的幸福时光。";
+      const w1=ctx.measureText(l1).width,w2=ctx.measureText(l2).width;
+      const sx=(WIDTH-Math.max(w1,w2))/2;
+      ctx.fillStyle=css(WHITE);
+      ctx.fillText(l1,sx,HEIGHT/2-60);ctx.fillText(l2,sx,HEIGHT/2);
+    }else if(this.scene===1){if(IMG.health)ctx.drawImage(IMG.health,0,0,WIDTH,HEIGHT);}
+    else{if(IMG.warning)ctx.drawImage(IMG.warning,0,0,WIDTH,HEIGHT);}
+    ctx.globalAlpha=1;
+    return true;
+  }
+};
+
+/* ================= 主循环 ================= */
+let game=null, phase="opening";
+vidEl.addEventListener('ended',()=>{if(game)game.onVideoEnd();});
+vidEl.addEventListener('error',()=>{if(game)game.onVideoEnd();});
+
+function getPos(e){
+  const r=canvas.getBoundingClientRect();
+  return [(e.clientX-r.left)*WIDTH/r.width,(e.clientY-r.top)*HEIGHT/r.height];
+}
+canvas.addEventListener('pointerdown',e=>{unlockAudio();e.preventDefault();if(!game||phase!=="main")return;const[x,y]=getPos(e);game.onPointerDown(x,y);});
+window.addEventListener('pointerup',()=>{if(!game||phase!=="main")return;game.onPointerUp();});
+canvas.addEventListener('pointermove',e=>{if(!game||phase!=="main")return;const[x,y]=getPos(e);game.onPointerMove(x,y);});
+canvas.addEventListener('contextmenu',e=>e.preventDefault());
+
+/* ---- 固定 60Hz 逻辑步进 ----
+   原版 Pygame 是 60 FPS 的逐帧物理（重力 0.6/帧、初速 -23~-17/帧）。
+   浏览器 requestAnimationFrame 在 120/144Hz 屏幕上会跑到 120/144 帧，
+   导致水果飞得像“被弹射”一样快。这里用累加器把逻辑严格限制在 60 步/秒，
+   高刷屏与低配机上的速度都与原版完全一致。 */
+const STEP_MS=1000/60;
+let lastFrameTime=performance.now(), stepAcc=0;
+
+function stepOnce(){
+  if(!game)return;
+  if(phase==="opening"){
+    if(!Opening.update()){phase="main";Music.play("menu",0.5);}
+    return;
+  }
+  // 视频播放中：由 <video> 覆盖显示
+  if(game.playing_video)return;
+
+  if(game.icefireActive){
+    game.updateIcefire();
+    if(!game.icefireActive){game.afterIcefire();}
+    else{game.drawIcefire();return;}
+  }
+  if(game.special.active){
+    game.special.update();game.special.draw();
+    if(!game.special.active)game.afterSpecial();
+    return;
+  }
+  if(game.countdown_active||game.countdown_go){game.renderBg();game.drawCountdown();return;}
+
+  game.renderBg();
+  if(game.draw_page){game.drawDraw();return;}
+  if(!game.start){game.drawStart();return;}
+  if(game.over){game.drawOver();return;}
+  // 游戏进行中
+  game.checkCut();
+  game.update();
+  if(game.special.active)return; // 本帧刚触发特殊关卡
+  game.trail.update(game.mouse_down);
+  for(const h of game.halves)h.draw();
+  for(const p of game.juice)p.draw();
+  for(const p of game.bomb_fragments)p.draw();
+  for(const f of game.fire_effects)f.draw();
+  for(const f of game.fruits)f.draw();
+  for(const t of game.floating_combo_texts)t.draw();
+  game.trail.draw(game.cur_trail);
+  game.screen_flash.draw();
+  game.drawUI();
+  if(game.over){/* 下一帧显示结算 */}
+}
+
+function frame(ts){
+  requestAnimationFrame(frame);
+  if(!game) return;
+  resizeCanvas();
+  const dt=Math.max(0,ts-lastFrameTime);
+  lastFrameTime=ts;
+  stepAcc+=dt;
+  // 最多补 3 步，避免切回标签页时一次性疯狂追帧
+  let steps=0;
+  while(stepAcc>=STEP_MS && steps<3){
+    stepAcc-=STEP_MS;
+    stepOnce();
+    steps++;
+  }
+  if(stepAcc>STEP_MS*3) stepAcc=0;
+}
+
+loadAll().then(()=>{
+  document.getElementById('loading').style.display="none";
+  game=new FruitGame();
+  resizeCanvas();
+  Opening.start();
+  lastFrameTime=performance.now();
+  requestAnimationFrame(frame);
+});
+</script>
+</body>
+</html>
